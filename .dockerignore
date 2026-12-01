@@ -1,0 +1,7 @@
+.git
+.github
+.venv
+infra
+**/__pycache__
+**/.pytest_cache
+app/tests

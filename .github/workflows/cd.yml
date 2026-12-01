@@ -1,0 +1,61 @@
+# CD: a cada push na main, constrói a imagem UMA vez, publica no Artifact Registry
+# e promove a mesma imagem pelos ambientes (hml agora; prd entra depois com aprovação).
+name: CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build e push da imagem
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      imagem: ${{ steps.meta.outputs.imagem }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nome da imagem
+        id: meta
+        run: |
+          registro="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}"
+          echo "registro=${{ vars.GCP_REGION }}-docker.pkg.dev" >> "$GITHUB_OUTPUT"
+          echo "imagem=${registro}/esteira-job:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+
+      - uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
+          service_account: ${{ vars.DEPLOY_SA }}
+
+      - uses: google-github-actions/setup-gcloud@v2
+
+      - name: Login no Artifact Registry
+        run: gcloud auth configure-docker "${{ steps.meta.outputs.registro }}" --quiet
+
+      - name: docker build + push
+        env:
+          IMAGEM: ${{ steps.meta.outputs.imagem }}
+        run: |
+          docker build -t "$IMAGEM" .
+          docker push "$IMAGEM"
+          echo "Imagem publicada: \`$IMAGEM\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-hml:
+    name: hml
+    needs: build
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      ambiente: hml
+      imagem: ${{ needs.build.outputs.imagem }}

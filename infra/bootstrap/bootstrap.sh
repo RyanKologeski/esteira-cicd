@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Bootstrap único por projeto GCP (rodado da máquina local, não pela esteira).
+# Cria o que a esteira precisa para existir:
+#   - APIs habilitadas
+#   - bucket do state do Terraform
+#   - repositório do Artifact Registry (compartilhado: build uma vez, deploy em N ambientes)
+#   - Workload Identity Federation (GitHub Actions -> GCP sem chave JSON)
+#   - service account de deploy usada pela esteira
+#
+# Uso: PROJECT_ID=esteira-cicd-hml GITHUB_REPO=RyanKologeski/esteira-cicd ./bootstrap.sh
+# Idempotente: pode rodar de novo sem quebrar.
+set -euo pipefail
+
+: "${PROJECT_ID:?defina PROJECT_ID}"
+: "${GITHUB_REPO:?defina GITHUB_REPO (owner/repo)}"
+REGION="${REGION:-us-central1}"
+AR_REPO="${AR_REPO:-esteira}"
+POOL_ID="github"
+PROVIDER_ID="github"
+SA_NAME="sa-cicd-deploy"
+SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+TFSTATE_BUCKET="${PROJECT_ID}-tfstate"
+
+gc() { gcloud --project="$PROJECT_ID" --quiet "$@"; }
+
+PROJECT_NUMBER="$(gc projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+echo ">> Projeto ${PROJECT_ID} (${PROJECT_NUMBER}), região ${REGION}, repo ${GITHUB_REPO}"
+
+echo ">> Habilitando APIs"
+gc services enable \
+  iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com \
+  cloudresourcemanager.googleapis.com serviceusage.googleapis.com \
+  artifactregistry.googleapis.com run.googleapis.com \
+  bigquery.googleapis.com storage.googleapis.com
+
+echo ">> Bucket do state do Terraform: gs://${TFSTATE_BUCKET}"
+if ! gc storage buckets describe "gs://${TFSTATE_BUCKET}" >/dev/null 2>&1; then
+  gc storage buckets create "gs://${TFSTATE_BUCKET}" --location="$REGION" \
+    --uniform-bucket-level-access --public-access-prevention
+  gc storage buckets update "gs://${TFSTATE_BUCKET}" --versioning
+fi
+
+echo ">> Artifact Registry: ${AR_REPO}"
+if ! gc artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1; then
+  gc artifacts repositories create "$AR_REPO" --repository-format=docker \
+    --location="$REGION" --description="Imagens da esteira CI/CD"
+fi
+
+echo ">> Service account de deploy: ${SA_EMAIL}"
+if ! gc iam service-accounts describe "$SA_EMAIL" >/dev/null 2>&1; then
+  gc iam service-accounts create "$SA_NAME" --display-name="CI/CD deploy (GitHub Actions)"
+fi
+
+echo ">> Papéis da SA de deploy"
+for role in \
+  roles/storage.admin \
+  roles/bigquery.admin \
+  roles/run.admin \
+  roles/artifactregistry.writer \
+  roles/iam.serviceAccountAdmin \
+  roles/iam.serviceAccountUser \
+  roles/serviceusage.serviceUsageConsumer; do
+  gc projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:${SA_EMAIL}" --role="$role" --condition=None >/dev/null
+  echo "   ok ${role}"
+done
+
+echo ">> Workload Identity Pool/Provider"
+if ! gc iam workload-identity-pools describe "$POOL_ID" --location=global >/dev/null 2>&1; then
+  gc iam workload-identity-pools create "$POOL_ID" --location=global \
+    --display-name="GitHub Actions"
+fi
+if ! gc iam workload-identity-pools providers describe "$PROVIDER_ID" \
+    --location=global --workload-identity-pool="$POOL_ID" >/dev/null 2>&1; then
+  gc iam workload-identity-pools providers create-oidc "$PROVIDER_ID" \
+    --location=global --workload-identity-pool="$POOL_ID" \
+    --display-name="GitHub Actions OIDC" \
+    --issuer-uri="https://token.actions.githubusercontent.com" \
+    --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
+    --attribute-condition="assertion.repository=='${GITHUB_REPO}'"
+fi
+
+echo ">> Permitindo que o repo ${GITHUB_REPO} assuma a SA de deploy"
+gc iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+  --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/attribute.repository/${GITHUB_REPO}" \
+  >/dev/null
+
+WIF_PROVIDER="projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${POOL_ID}/providers/${PROVIDER_ID}"
+cat <<EOF
+
+=== Bootstrap concluído. Variáveis para o GitHub ===
+GCP_PROJECT_ID = ${PROJECT_ID}
+GCP_REGION     = ${REGION}
+WIF_PROVIDER   = ${WIF_PROVIDER}
+DEPLOY_SA      = ${SA_EMAIL}
+TFSTATE_BUCKET = ${TFSTATE_BUCKET}
+AR_REPO        = ${AR_REPO}
+EOF
