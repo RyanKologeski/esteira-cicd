@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+from collections import Counter
 from datetime import date, datetime
 from pathlib import Path
 
@@ -42,4 +43,5 @@ if __name__ == "__main__":
     data_ref = data_referencia(dias_atras_padrao=1)
     pedidos = extrair(projeto, data_ref)
     log.info("data_referencia=%s: %s pedidos extraídos", data_ref, len(pedidos))
+    log.info("pedidos por status: %s", dict(Counter(p["status"] for p in pedidos)))
     carregar_particao(projeto, os.environ["DATASET"], "pedidos", pedidos, data_ref)
