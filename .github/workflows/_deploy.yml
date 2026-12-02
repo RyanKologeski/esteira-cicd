@@ -1,8 +1,7 @@
 # Workflow reutilizável: deploy de UM ambiente.
-#   1. terraform apply (bucket, dataset, tabela, SA do job)
-#   2. gcloud run jobs deploy (com a imagem já publicada)
-#   3. executa o job e espera terminar
-#   4. smoke test: confere no BigQuery a linha gravada por esta versão
+#   1. terraform apply (buckets, datasets, tabelas, SAs dos jobs)
+#   2. para cada job: gcloud run jobs deploy + execução com --wait
+#   3. smoke test: confere no BigQuery as linhas gravadas por esta versão (SHA)
 # Projeto, SA e WIF vêm das variáveis do GitHub Environment com o nome do ambiente.
 name: _deploy
 
@@ -12,7 +11,8 @@ on:
       ambiente:
         type: string
         required: true
-      imagem:
+      tag:
+        description: Tag das imagens no Artifact Registry (SHA do commit)
         type: string
         required: true
 
@@ -24,7 +24,7 @@ jobs:
   deploy:
     name: Deploy ${{ inputs.ambiente }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: ${{ inputs.ambiente }}
     concurrency:
       group: deploy-${{ inputs.ambiente }}
@@ -34,10 +34,10 @@ jobs:
       id-token: write
     env:
       AMBIENTE: ${{ inputs.ambiente }}
-      IMAGEM: ${{ inputs.imagem }}
       PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
       REGION: ${{ vars.GCP_REGION }}
-      JOB: job-esteira-${{ inputs.ambiente }}
+      REGISTRO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}
+      TAG: ${{ inputs.tag }}
     steps:
       - uses: actions/checkout@v5
 
@@ -60,42 +60,38 @@ jobs:
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" \
             -backend-config="prefix=${AMBIENTE}"
-          terraform apply -input=false -auto-approve \
+          terraform apply -input=false -auto-approve -no-color \
             -var-file="envs/${AMBIENTE}.tfvars" \
             -var="project_id=${PROJECT_ID}"
-          {
-            echo "bucket=$(terraform output -raw bucket)"
-            echo "dataset=$(terraform output -raw dataset)"
-            echo "tabela=$(terraform output -raw tabela)"
-            echo "sa=$(terraform output -raw job_service_account)"
-          } >> "$GITHUB_OUTPUT"
+          for saida in bucket dataset tabela job_service_account swapi_dataset swapi_service_account; do
+            echo "${saida}=$(terraform output -raw "$saida")" >> "$GITHUB_OUTPUT"
+          done
+          echo "### Deploy ${AMBIENTE} (tag \`${TAG}\`)" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Deploy do Cloud Run Job
-        run: |
-          gcloud run jobs deploy "$JOB" \
-            --project="$PROJECT_ID" --region="$REGION" \
-            --image="$IMAGEM" \
-            --service-account="${{ steps.tf.outputs.sa }}" \
-            --set-env-vars="PROJECT_ID=${PROJECT_ID},AMBIENTE=${AMBIENTE},BUCKET=${{ steps.tf.outputs.bucket }},DATASET=${{ steps.tf.outputs.dataset }},TABELA=${{ steps.tf.outputs.tabela }},VERSAO=${GITHUB_SHA}" \
-            --tasks=1 --max-retries=0 --task-timeout=300s \
-            --labels="ambiente=${AMBIENTE},gerenciado=github-actions" \
-            --quiet
+      # --- Jobs: um passo por job --------------------------------------------
 
-      - name: Executar o job
+      - name: "Job esteira: deploy + execução"
         run: |
-          gcloud run jobs execute "$JOB" \
-            --project="$PROJECT_ID" --region="$REGION" --wait
+          bash infra/scripts/deploy_job.sh "job-esteira-${AMBIENTE}" \
+            "${REGISTRO}/esteira-job:${TAG}" \
+            "${{ steps.tf.outputs.job_service_account }}" \
+            "PROJECT_ID=${PROJECT_ID},AMBIENTE=${AMBIENTE},BUCKET=${{ steps.tf.outputs.bucket }},DATASET=${{ steps.tf.outputs.dataset }},TABELA=${{ steps.tf.outputs.tabela }},VERSAO=${TAG}"
+
+      - name: "Job swapi: deploy + execução"
+        env:
+          TASK_TIMEOUT: 600s
+        run: |
+          bash infra/scripts/deploy_job.sh "job-swapi-${AMBIENTE}" \
+            "${REGISTRO}/swapi:${TAG}" \
+            "${{ steps.tf.outputs.swapi_service_account }}" \
+            "PROJECT_ID=${PROJECT_ID},DATASET=${{ steps.tf.outputs.swapi_dataset }},VERSAO=${TAG}"
+
+      # --- Smoke tests ---------------------------------------------------------
 
       - name: Smoke test (BigQuery)
+        env:
+          GITHUB_SHA: ${{ inputs.tag }}
         run: |
-          total=$(bq --project_id="$PROJECT_ID" query --use_legacy_sql=false --format=csv --quiet \
-            "SELECT COUNT(*) FROM \`${PROJECT_ID}.${{ steps.tf.outputs.dataset }}.${{ steps.tf.outputs.tabela }}\` WHERE versao = '${GITHUB_SHA}'" \
-            | tail -n 1)
-          echo "Linhas da versão ${GITHUB_SHA}: ${total}"
-          [ "${total}" -ge 1 ]
-          {
-            echo "### Deploy ${AMBIENTE} OK"
-            echo "- Job: \`${JOB}\`"
-            echo "- Imagem: \`${IMAGEM}\`"
-            echo "- Linhas no BigQuery desta versão: ${total}"
-          } >> "$GITHUB_STEP_SUMMARY"
+          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.dataset }}.${{ steps.tf.outputs.tabela }}" versao
+          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.swapi_dataset }}.pessoas" _versao
+          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.swapi_dataset }}.planetas" _versao

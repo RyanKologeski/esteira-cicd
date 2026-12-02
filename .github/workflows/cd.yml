@@ -1,5 +1,5 @@
-# CD: a cada push na main, constrói a imagem UMA vez, publica no Artifact Registry
-# e promove a mesma imagem pelos ambientes: hml (automático) -> prd (aprovação manual).
+# CD: a cada push na main, constrói as imagens UMA vez (uma por job), publica no
+# Artifact Registry e promove as mesmas imagens: hml (automático) -> prd (aprovação manual).
 name: CD
 
 on:
@@ -16,23 +16,23 @@ concurrency:
 
 jobs:
   build:
-    name: Build e push da imagem
+    name: Build ${{ matrix.imagem }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
       id-token: write
-    outputs:
-      imagem: ${{ steps.meta.outputs.imagem }}
+    strategy:
+      fail-fast: true
+      matrix:
+        # Nova ingestão = nova linha aqui (+ Dockerfile próprio).
+        include:
+          - imagem: esteira-job
+            dockerfile: Dockerfile
+          - imagem: swapi
+            dockerfile: ingestoes/swapi/Dockerfile
     steps:
       - uses: actions/checkout@v5
-
-      - name: Nome da imagem
-        id: meta
-        run: |
-          registro="${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}"
-          echo "registro=${{ vars.GCP_REGION }}-docker.pkg.dev" >> "$GITHUB_OUTPUT"
-          echo "imagem=${registro}/esteira-job:${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
 
       - uses: google-github-actions/auth@v3
         with:
@@ -42,13 +42,13 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
 
       - name: Login no Artifact Registry
-        run: gcloud auth configure-docker "${{ steps.meta.outputs.registro }}" --quiet
+        run: gcloud auth configure-docker "${{ vars.GCP_REGION }}-docker.pkg.dev" --quiet
 
       - name: docker build + push
         env:
-          IMAGEM: ${{ steps.meta.outputs.imagem }}
+          IMAGEM: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}/${{ matrix.imagem }}:${{ github.sha }}
         run: |
-          docker build -t "$IMAGEM" .
+          docker build -f "${{ matrix.dockerfile }}" -t "$IMAGEM" .
           docker push "$IMAGEM"
           echo "Imagem publicada: \`$IMAGEM\`" >> "$GITHUB_STEP_SUMMARY"
 
@@ -62,18 +62,18 @@ jobs:
     uses: ./.github/workflows/_deploy.yml
     with:
       ambiente: hml
-      imagem: ${{ needs.build.outputs.imagem }}
+      tag: ${{ github.sha }}
 
-  # Mesma imagem de hml, promovida para prd. O environment "prd" exige
+  # Mesmas imagens de hml, promovidas para prd. O environment "prd" exige
   # aprovação manual e só aceita a branch main; a WIF de prd só emite
   # credencial para jobs rodando nesse environment.
   deploy-prd:
     name: prd
-    needs: [build, deploy-hml]
+    needs: deploy-hml
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/_deploy.yml
     with:
       ambiente: prd
-      imagem: ${{ needs.build.outputs.imagem }}
+      tag: ${{ github.sha }}
