@@ -17,7 +17,16 @@ push na main ──► CD:
                          gcloud run jobs deploy ─► job-esteira-hml com a imagem :<sha>
                          gcloud run jobs execute --wait
                          smoke test ─► existe linha no BigQuery com versao = <sha>
+                   └─► deploy prd (environment "prd": aprovação manual, só branch main)
+                         mesmos passos, no projeto esteira-cicd-prd, com a MESMA imagem :<sha>
 ```
+
+## Ambientes
+
+| Ambiente | Projeto GCP | Gate | WIF aceita |
+|---|---|---|---|
+| hml | `esteira-cicd-hml` (também hospeda o Artifact Registry) | automático | qualquer workflow do repo |
+| prd | `esteira-cicd-prd` (lê a imagem do AR de hml) | aprovação manual | só jobs no environment `prd` (`sub = repo:…:environment:prd`) |
 
 ## Estrutura
 
@@ -44,6 +53,11 @@ Variáveis de cada GitHub Environment (`hml`, depois `prd`): `GCP_PROJECT_ID`, `
 
 ```bash
 PROJECT_ID=<projeto> GITHUB_REPO=RyanKologeski/esteira-cicd ./infra/bootstrap/bootstrap.sh
+
+# prd: sem AR próprio (lê o de hml) e WIF restrita ao environment
+PROJECT_ID=esteira-cicd-prd AR_PROJECT_ID=esteira-cicd-hml GITHUB_REPO=RyanKologeski/esteira-cicd \
+  WIF_CONDITION="assertion.sub=='repo:RyanKologeski/esteira-cicd:environment:prd'" \
+  ./infra/bootstrap/bootstrap.sh
 ```
 
 O script imprime os valores para as variáveis do GitHub Environment.
