@@ -26,7 +26,7 @@ push na main ──► CD:
 | Ambiente | Projeto GCP | Gate | WIF aceita |
 |---|---|---|---|
 | hml | `esteira-cicd-hml` (também hospeda o Artifact Registry) | automático | qualquer workflow do repo |
-| prd | `esteira-cicd-prd` (lê a imagem do AR de hml) | aprovação manual | só jobs no environment `prd` (`sub = repo:…:environment:prd`) |
+| prd | `esteira-cicd-prd` (lê a imagem do AR de hml) | aprovação manual | só jobs no environment `prd` (`repository_id` + `environment == 'prd'`) |
 
 ## Estrutura
 
@@ -56,7 +56,7 @@ PROJECT_ID=<projeto> GITHUB_REPO=RyanKologeski/esteira-cicd ./infra/bootstrap/bo
 
 # prd: sem AR próprio (lê o de hml) e WIF restrita ao environment
 PROJECT_ID=esteira-cicd-prd AR_PROJECT_ID=esteira-cicd-hml GITHUB_REPO=RyanKologeski/esteira-cicd \
-  WIF_CONDITION="assertion.sub=='repo:RyanKologeski/esteira-cicd:environment:prd'" \
+  WIF_CONDITION="assertion.repository_id=='1480016344' && assertion.environment=='prd'" \
   ./infra/bootstrap/bootstrap.sh
 ```
 

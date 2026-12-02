@@ -20,7 +20,9 @@ AR_REPO="${AR_REPO:-esteira}"
 AR_PROJECT_ID="${AR_PROJECT_ID:-$PROJECT_ID}"
 # Condição da WIF. Padrão: qualquer workflow do repo. Para prd, restrinja ao
 # GitHub Environment (que tem aprovação manual), ex.:
-#   WIF_CONDITION="assertion.sub=='repo:owner/repo:environment:prd'"
+#   WIF_CONDITION="assertion.repository_id=='<id>' && assertion.environment=='prd'"
+# Use claims separadas, não o 'sub' inteiro: repos novos usam subject imutável
+# (repo:owner@<id>/repo@<id>:...). ID do repo: gh api repos/owner/repo --jq .id
 WIF_CONDITION="${WIF_CONDITION:-assertion.repository=='${GITHUB_REPO}'}"
 POOL_ID="github"
 PROVIDER_ID="github"
