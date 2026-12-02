@@ -1,19 +1,22 @@
-# Build a partir da raiz do repo: docker build -f ingestoes/swapi/Dockerfile .
+# Build a partir da pasta da ingestão (o contexto é só ela):
+#   docker build --build-arg VERSAO=<sha> -t <nome> ingestoes/<nome>
+# Ajuste à vontade (driver de banco, pacotes do sistema...), mantendo o ARG/ENV VERSAO.
 FROM python:3.13-slim
 
+ARG VERSAO=local
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    VERSAO=${VERSAO}
 
-WORKDIR /srv
+WORKDIR /app
 
-COPY ingestoes/swapi/requirements.txt ingestoes/swapi/requirements.txt
-RUN pip install -r ingestoes/swapi/requirements.txt
+COPY requirements.txt .
+RUN pip install -r requirements.txt
 
-COPY ingestoes/__init__.py ingestoes/__init__.py
-COPY ingestoes/swapi/ ingestoes/swapi/
+COPY . .
 
 RUN useradd --create-home --uid 10001 job
 USER job
 
-CMD ["python", "-m", "ingestoes.swapi.main"]
+CMD ["python", "main.py"]

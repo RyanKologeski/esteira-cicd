@@ -10,6 +10,8 @@ target-version = "py313"
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
+# Testes da PLATAFORMA (contrato dos manifestos, detecção de mudanças).
+# Os testes de cada ingestão rodam isolados, dentro da pasta dela, com as dependências dela.
 [tool.pytest.ini_options]
-testpaths = ["app/tests", "ingestoes"]
-pythonpath = ["."]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib"]

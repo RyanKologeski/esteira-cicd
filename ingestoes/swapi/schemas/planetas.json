@@ -1,0 +1,15 @@
+[
+  { "name": "name", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "rotation_period", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "orbital_period", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "diameter", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "climate", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "gravity", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "terrain", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "surface_water", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "population", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "url", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "created", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "edited", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "payload_json", "type": "STRING", "mode": "REQUIRED", "description": "Registro original completo da API" }
+]

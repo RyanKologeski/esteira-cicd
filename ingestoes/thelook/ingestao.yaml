@@ -1,0 +1,12 @@
+nome: thelook
+descricao: Pedidos do e-commerce TheLook (simula um banco transacional), incremental por dia de criação
+dominio: comercial
+dono: time-dados
+
+tabelas:
+  - pedidos
+
+recursos:
+  memoria: 1Gi
+  timeout: 900s
+  tentativas: 1     # retry seguro: a carga substitui a partição do dia

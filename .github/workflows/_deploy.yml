@@ -1,14 +1,18 @@
 # Workflow reutilizável: deploy de UM ambiente.
-#   1. terraform apply (buckets, datasets, tabelas, SAs dos jobs)
-#   2. para cada job: gcloud run jobs deploy + execução com --wait
-#   3. smoke test: confere no BigQuery as linhas gravadas por esta versão (SHA)
-# Projeto, SA e WIF vêm das variáveis do GitHub Environment com o nome do ambiente.
+#   1. terraform apply: cria/atualiza a infra de TODAS as ingestões (Jobs incluídos)
+#   2. troca a imagem SÓ dos Jobs das ingestões alteradas (nada mais no Job muda)
+#   3. confere que cada Job ficou com a imagem esperada
+# Não executa nenhum Job.
 name: _deploy
 
 on:
   workflow_call:
     inputs:
       ambiente:
+        type: string
+        required: true
+      ingestoes:
+        description: Lista JSON das ingestões alteradas (ex. ["swapi"])
         type: string
         required: true
       tag:
@@ -24,7 +28,7 @@ jobs:
   deploy:
     name: Deploy ${{ inputs.ambiente }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     environment: ${{ inputs.ambiente }}
     concurrency:
       group: deploy-${{ inputs.ambiente }}
@@ -38,6 +42,7 @@ jobs:
       REGION: ${{ vars.GCP_REGION }}
       REGISTRO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}
       TAG: ${{ inputs.tag }}
+      INGESTOES: ${{ inputs.ingestoes }}
     steps:
       - uses: actions/checkout@v5
 
@@ -54,7 +59,6 @@ jobs:
           terraform_wrapper: false
 
       - name: terraform apply
-        id: tf
         working-directory: ${{ env.TF_DIR }}
         run: |
           terraform init -input=false \
@@ -63,35 +67,21 @@ jobs:
           terraform apply -input=false -auto-approve -no-color \
             -var-file="envs/${AMBIENTE}.tfvars" \
             -var="project_id=${PROJECT_ID}"
-          for saida in bucket dataset tabela job_service_account swapi_dataset swapi_service_account; do
-            echo "${saida}=$(terraform output -raw "$saida")" >> "$GITHUB_OUTPUT"
+
+      - name: Trocar a imagem dos Jobs alterados
+        run: |
+          echo "### Deploy ${AMBIENTE}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$INGESTOES" = "[]" ]; then
+            echo "Nenhuma ingestão alterada: só infraestrutura." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for nome in $(echo "$INGESTOES" | jq -r '.[]'); do
+            job="ingestao-${nome}"
+            imagem="${REGISTRO}/${nome}:${TAG}"
+            gcloud run jobs update "$job" --image="$imagem" \
+              --project="$PROJECT_ID" --region="$REGION" --quiet
+            atual=$(gcloud run jobs describe "$job" --project="$PROJECT_ID" --region="$REGION" \
+              --format='value(spec.template.spec.template.spec.containers[0].image)')
+            [ "$atual" = "$imagem" ] || { echo "::error::$job ficou com $atual"; exit 1; }
+            echo "- \`$job\` → \`${nome}:${TAG:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
           done
-          echo "### Deploy ${AMBIENTE} (tag \`${TAG}\`)" >> "$GITHUB_STEP_SUMMARY"
-
-      # --- Jobs: um passo por job --------------------------------------------
-
-      - name: "Job esteira: deploy + execução"
-        run: |
-          bash infra/scripts/deploy_job.sh "job-esteira-${AMBIENTE}" \
-            "${REGISTRO}/esteira-job:${TAG}" \
-            "${{ steps.tf.outputs.job_service_account }}" \
-            "PROJECT_ID=${PROJECT_ID},AMBIENTE=${AMBIENTE},BUCKET=${{ steps.tf.outputs.bucket }},DATASET=${{ steps.tf.outputs.dataset }},TABELA=${{ steps.tf.outputs.tabela }},VERSAO=${TAG}"
-
-      - name: "Job swapi: deploy + execução"
-        env:
-          TASK_TIMEOUT: 600s
-        run: |
-          bash infra/scripts/deploy_job.sh "job-swapi-${AMBIENTE}" \
-            "${REGISTRO}/swapi:${TAG}" \
-            "${{ steps.tf.outputs.swapi_service_account }}" \
-            "PROJECT_ID=${PROJECT_ID},DATASET=${{ steps.tf.outputs.swapi_dataset }},VERSAO=${TAG}"
-
-      # --- Smoke tests ---------------------------------------------------------
-
-      - name: Smoke test (BigQuery)
-        env:
-          GITHUB_SHA: ${{ inputs.tag }}
-        run: |
-          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.dataset }}.${{ steps.tf.outputs.tabela }}" versao
-          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.swapi_dataset }}.pessoas" _versao
-          bash infra/scripts/smoke_bq.sh "${{ steps.tf.outputs.swapi_dataset }}.planetas" _versao

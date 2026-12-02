@@ -1,6 +1,5 @@
 import pytest
-
-from ingestoes.swapi.cliente import buscar_todos
+from cliente import buscar_todos
 
 
 class RespostaFake:

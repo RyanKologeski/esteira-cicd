@@ -1,68 +1,46 @@
-"""Entrypoint do Cloud Run Job da ingestão SWAPI.
+"""Ingestão SWAPI: /people e /planets -> bronze_swapi.pessoas / bronze_swapi.planetas.
 
-Variáveis de ambiente:
-    PROJECT_ID   projeto do BigQuery
-    DATASET      dataset de destino (swapi_<ambiente>)
-    VERSAO       SHA do commit (injetado no deploy)
-    SWAPI_URL    opcional, base da API (padrão https://swapi.dev/api)
-    DRY_RUN      "true" para só buscar e transformar, sem gravar (uso local)
+Snapshot completo: cada DATA_REFERENCIA (padrão: hoje) guarda a foto da API naquele dia.
+Rodar de novo a mesma data substitui a partição (idempotente).
+
+Variáveis: PROJECT_ID, DATASET (plataforma), SWAPI_URL (manifesto),
+DATA_REFERENCIA (opcional), DRY_RUN=true (só extrai, sem gravar).
 """
 
 from __future__ import annotations
 
 import logging
 import os
-import time
-import uuid
-from datetime import UTC, datetime
 
-from ingestoes.swapi.cliente import URL_BASE_PADRAO, buscar_todos, criar_sessao
-from ingestoes.swapi.transformar import ENDPOINTS, Metadados, para_linhas
+from carga_bigquery import carregar_particao, data_referencia
+from cliente import URL_BASE_PADRAO, buscar_todos, criar_sessao
+from transformar import ENDPOINTS, para_linhas
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 log = logging.getLogger("swapi")
 
-LOTE = 500
-
-
-def gravar_bigquery(projeto: str, dataset: str, tabela: str, linhas: list[dict]) -> None:
-    from google.cloud import bigquery
-
-    cliente = bigquery.Client(project=projeto)
-    tabela_id = f"{projeto}.{dataset}.{tabela}"
-    for inicio in range(0, len(linhas), LOTE):
-        lote = linhas[inicio : inicio + LOTE]
-        for tentativa in range(1, 6):
-            erros = cliente.insert_rows_json(tabela_id, lote)
-            if not erros:
-                break
-            log.warning("%s: insert falhou (tentativa %s): %s", tabela_id, tentativa, erros[:3])
-            time.sleep(5 * tentativa)
-        else:
-            raise RuntimeError(f"Falha ao inserir em {tabela_id}")
-    log.info("%s: %s linhas inseridas", tabela_id, len(linhas))
-
 
 def main() -> None:
+    data_ref = data_referencia()
     dry_run = os.environ.get("DRY_RUN", "").lower() == "true"
     url_base = os.environ.get("SWAPI_URL", URL_BASE_PADRAO)
-    meta = Metadados(
-        execucao_id=str(uuid.uuid4()),
-        versao=os.environ.get("VERSAO", "local"),
-        ingerido_em=datetime.now(UTC).isoformat(),
+    log.info(
+        "Início: data_referencia=%s versao=%s dry_run=%s",
+        data_ref,
+        os.environ.get("VERSAO", "local"),
+        dry_run,
     )
-    log.info("Início %s (versão %s, dry_run=%s)", meta.execucao_id, meta.versao, dry_run)
 
     sessao = criar_sessao()
     for tabela, (endpoint, colunas) in ENDPOINTS.items():
-        registros = buscar_todos(sessao, endpoint, url_base)
-        linhas = para_linhas(registros, colunas, meta)
+        linhas = para_linhas(buscar_todos(sessao, endpoint, url_base), colunas)
         log.info("%s -> %s: %s registros", endpoint, tabela, len(linhas))
-        if dry_run:
-            continue
-        gravar_bigquery(os.environ["PROJECT_ID"], os.environ["DATASET"], tabela, linhas)
+        if not dry_run:
+            carregar_particao(
+                os.environ["PROJECT_ID"], os.environ["DATASET"], tabela, linhas, data_ref
+            )
 
-    log.info("Ingestão %s concluída", meta.execucao_id)
+    log.info("Fim")
 
 
 if __name__ == "__main__":

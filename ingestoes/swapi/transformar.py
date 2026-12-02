@@ -1,13 +1,12 @@
-"""Transforma registros da SWAPI em linhas da camada bronze.
+"""Transforma registros da SWAPI em linhas da bronze.
 
-Bronze = fiel à fonte: valores ficam como a API devolve (strings, inclusive "unknown"/"n/a"),
-mais o payload completo e colunas de metadados de ingestão. Tipagem e limpeza ficam para a silver.
+Bronze = fiel à fonte: valores como a API devolve (strings, inclusive "unknown"/"n/a"),
+mais o payload completo. As colunas da plataforma (_...) são acrescentadas pelo carga_bigquery.
 """
 
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 
 COLUNAS_PESSOAS = (
     "name",
@@ -46,24 +45,14 @@ ENDPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
 }
 
 
-@dataclass(frozen=True)
-class Metadados:
-    execucao_id: str
-    versao: str
-    ingerido_em: str  # ISO 8601 UTC
-
-
-def para_linha(registro: dict, colunas: tuple[str, ...], meta: Metadados) -> dict:
+def para_linha(registro: dict, colunas: tuple[str, ...]) -> dict:
     linha = {coluna: _texto(registro.get(coluna)) for coluna in colunas}
     linha["payload_json"] = json.dumps(registro, ensure_ascii=False, sort_keys=True)
-    linha["_execucao_id"] = meta.execucao_id
-    linha["_versao"] = meta.versao
-    linha["_ingerido_em"] = meta.ingerido_em
     return linha
 
 
-def para_linhas(registros: list[dict], colunas: tuple[str, ...], meta: Metadados) -> list[dict]:
-    return [para_linha(r, colunas, meta) for r in registros]
+def para_linhas(registros: list[dict], colunas: tuple[str, ...]) -> list[dict]:
+    return [para_linha(r, colunas) for r in registros]
 
 
 def _texto(valor: object) -> str | None:
