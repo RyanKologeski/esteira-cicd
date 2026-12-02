@@ -1,4 +1,7 @@
 # CI: roda em todo PR e em todo push na main. Não faz deploy.
+#   plataforma  -> ruff, contrato dos manifestos, testes da plataforma, terraform fmt/validate
+#   ingestões   -> SÓ as que mudaram: testes (com as dependências delas) + docker build
+#   plan-hml    -> terraform plan (mostra o que o merge vai criar/alterar)
 name: CI
 
 on:
@@ -18,8 +21,25 @@ env:
   TF_DIR: infra/terraform
 
 jobs:
-  python:
-    name: Python (ruff + pytest)
+  detectar:
+    name: Detectar ingestões alteradas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ingestoes: ${{ steps.detectar.outputs.ingestoes }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - id: detectar
+        run: |
+          python infra/scripts/detectar_ingestoes.py --plataforma-dispara-todas \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --head "${{ github.event.pull_request.head.sha || github.sha }}"
+
+  plataforma:
+    name: Plataforma (ruff + contrato + testes)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -39,8 +59,38 @@ jobs:
       - name: ruff (formatação)
         run: ruff format --check .
 
-      - name: pytest
+      - name: Contrato das ingestões e testes da plataforma
         run: pytest -v
+
+  ingestao:
+    name: Ingestão ${{ matrix.ingestao }}
+    needs: detectar
+    if: needs.detectar.outputs.ingestoes != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        ingestao: ${{ fromJSON(needs.detectar.outputs.ingestoes) }}
+    defaults:
+      run:
+        working-directory: ingestoes/${{ matrix.ingestao }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Dependências da ingestão
+        run: pip install -r requirements.txt pytest
+
+      - name: Testes da ingestão
+        run: |
+          if [ -d tests ]; then python -m pytest -v tests; else echo "sem testes"; fi
+
+      - name: docker build (sem push)
+        run: docker build --build-arg VERSAO=${{ github.sha }} -t ${{ matrix.ingestao }}:ci .
 
   terraform:
     name: Terraform (fmt + validate)
@@ -62,27 +112,11 @@ jobs:
           terraform init -backend=false
           terraform validate
 
-  docker:
-    name: Docker build ${{ matrix.imagem }} (sem push)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    strategy:
-      matrix:
-        include:
-          - imagem: esteira-job
-            dockerfile: Dockerfile
-          - imagem: swapi
-            dockerfile: ingestoes/swapi/Dockerfile
-    steps:
-      - uses: actions/checkout@v5
-      - name: docker build
-        run: docker build -f "${{ matrix.dockerfile }}" -t "${{ matrix.imagem }}:ci" .
-
   plan-hml:
     name: Terraform plan (hml)
     # Só em PR do próprio repo (PR de fork não recebe token OIDC).
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    needs: terraform
+    needs: [terraform, plataforma]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -113,6 +147,6 @@ jobs:
           {
             echo "### Terraform plan (hml)"
             echo '```'
-            grep -E '^(Plan:|No changes)' plan.txt || echo "ver log do job"
+            grep -E '^  # |^(Plan:|No changes)' plan.txt || echo "ver log do job"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

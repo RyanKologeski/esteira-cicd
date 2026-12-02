@@ -1,2 +1,2 @@
 google-cloud-bigquery==3.38.0
-google-cloud-storage==3.4.1
+tzdata==2025.2

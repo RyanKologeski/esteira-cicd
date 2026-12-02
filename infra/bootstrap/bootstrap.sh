@@ -76,6 +76,22 @@ for role in \
   echo "   ok ${role}"
 done
 
+# Concessão DELEGADA: a SA de deploy pode alterar o IAM do projeto, mas a condição só
+# permite conceder/remover os papéis listados (as SAs das ingestões precisam de jobUser
+# no projeto). Sem isso, ou o Terraform não consegue, ou ganharia poder total de IAM.
+echo ">> Concessão delegada (projectIamAdmin restrito a bigquery.jobUser)"
+CONDICAO="$(mktemp)"
+cat > "$CONDICAO" <<'YAML'
+title: delegar-papeis-ingestao
+description: Só pode conceder/remover os papéis de projeto usados pelas ingestões
+expression: api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/bigquery.jobUser'])
+YAML
+gc projects add-iam-policy-binding "$PROJECT_ID" \
+  --member="serviceAccount:${SA_EMAIL}" --role=roles/resourcemanager.projectIamAdmin \
+  --condition-from-file="$CONDICAO" >/dev/null
+rm -f "$CONDICAO"
+echo "   ok roles/resourcemanager.projectIamAdmin (condicional)"
+
 echo ">> Workload Identity Pool/Provider"
 if ! gc iam workload-identity-pools describe "$POOL_ID" --location=global >/dev/null 2>&1; then
   gc iam workload-identity-pools create "$POOL_ID" --location=global \

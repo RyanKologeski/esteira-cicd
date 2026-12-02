@@ -1,0 +1,15 @@
+[
+  { "name": "name", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "height", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "mass", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "hair_color", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "skin_color", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "eye_color", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "birth_year", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "gender", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "homeworld", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "url", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "created", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "edited", "type": "STRING", "mode": "NULLABLE" },
+  { "name": "payload_json", "type": "STRING", "mode": "REQUIRED", "description": "Registro original completo da API" }
+]
