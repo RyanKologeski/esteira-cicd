@@ -15,6 +15,13 @@ set -euo pipefail
 : "${GITHUB_REPO:?defina GITHUB_REPO (owner/repo)}"
 REGION="${REGION:-us-central1}"
 AR_REPO="${AR_REPO:-esteira}"
+# Projeto onde mora o Artifact Registry. Se for outro projeto (ex.: prd usando a
+# imagem publicada em hml), o AR não é criado aqui: só damos leitura cruzada.
+AR_PROJECT_ID="${AR_PROJECT_ID:-$PROJECT_ID}"
+# Condição da WIF. Padrão: qualquer workflow do repo. Para prd, restrinja ao
+# GitHub Environment (que tem aprovação manual), ex.:
+#   WIF_CONDITION="assertion.sub=='repo:owner/repo:environment:prd'"
+WIF_CONDITION="${WIF_CONDITION:-assertion.repository=='${GITHUB_REPO}'}"
 POOL_ID="github"
 PROVIDER_ID="github"
 SA_NAME="sa-cicd-deploy"
@@ -40,10 +47,12 @@ if ! gc storage buckets describe "gs://${TFSTATE_BUCKET}" >/dev/null 2>&1; then
   gc storage buckets update "gs://${TFSTATE_BUCKET}" --versioning
 fi
 
-echo ">> Artifact Registry: ${AR_REPO}"
-if ! gc artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1; then
-  gc artifacts repositories create "$AR_REPO" --repository-format=docker \
-    --location="$REGION" --description="Imagens da esteira CI/CD"
+if [ "$AR_PROJECT_ID" = "$PROJECT_ID" ]; then
+  echo ">> Artifact Registry: ${AR_REPO}"
+  if ! gc artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1; then
+    gc artifacts repositories create "$AR_REPO" --repository-format=docker \
+      --location="$REGION" --description="Imagens da esteira CI/CD"
+  fi
 fi
 
 echo ">> Service account de deploy: ${SA_EMAIL}"
@@ -77,7 +86,27 @@ if ! gc iam workload-identity-pools providers describe "$PROVIDER_ID" \
     --display-name="GitHub Actions OIDC" \
     --issuer-uri="https://token.actions.githubusercontent.com" \
     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository,attribute.ref=assertion.ref" \
-    --attribute-condition="assertion.repository=='${GITHUB_REPO}'"
+    --attribute-condition="$WIF_CONDITION"
+else
+  gc iam workload-identity-pools providers update-oidc "$PROVIDER_ID" \
+    --location=global --workload-identity-pool="$POOL_ID" \
+    --attribute-condition="$WIF_CONDITION" >/dev/null
+fi
+echo "   condição: ${WIF_CONDITION}"
+
+if [ "$AR_PROJECT_ID" != "$PROJECT_ID" ]; then
+  echo ">> Leitura cruzada no AR ${AR_PROJECT_ID}/${AR_REPO}"
+  # Garante que o service agent do Cloud Run deste projeto exista.
+  gcloud beta services identity create --service=run.googleapis.com \
+    --project="$PROJECT_ID" --quiet >/dev/null 2>&1 || true
+  for member in \
+    "serviceAccount:service-${PROJECT_NUMBER}@serverless-robot-prod.iam.gserviceaccount.com" \
+    "serviceAccount:${SA_EMAIL}"; do
+    gcloud artifacts repositories add-iam-policy-binding "$AR_REPO" \
+      --project="$AR_PROJECT_ID" --location="$REGION" \
+      --member="$member" --role=roles/artifactregistry.reader --quiet >/dev/null
+    echo "   ok reader -> ${member}"
+  done
 fi
 
 echo ">> Permitindo que o repo ${GITHUB_REPO} assuma a SA de deploy"
