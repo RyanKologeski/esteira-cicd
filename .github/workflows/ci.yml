@@ -100,7 +100,7 @@ jobs:
           terraform init -input=false \
             -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" \
             -backend-config="prefix=hml"
-          terraform plan -input=false -lock=false \
+          terraform plan -input=false -lock=false -no-color \
             -var-file=envs/hml.tfvars \
             -var="project_id=${{ vars.GCP_PROJECT_ID }}" | tee plan.txt
           {
