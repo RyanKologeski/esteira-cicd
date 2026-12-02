@@ -68,3 +68,26 @@ O script imprime os valores para as variáveis do GitHub Environment.
 pip install -r requirements-dev.txt
 ruff check . && ruff format --check . && pytest
 ```
+
+## Ingestões
+
+| Ingestão | Fonte | Destino (bronze) | Job |
+|---|---|---|---|
+| `swapi` | https://swapi.dev (`/people`, `/planets`) | `swapi_<amb>.pessoas`, `swapi_<amb>.planetas` | `job-swapi-<amb>` |
+
+Bronze é **append por execução**: cada carga grava todos os registros com `_execucao_id`,
+`_versao` (SHA) e `_ingerido_em`, mais o `payload_json` original. Deduplicar (último
+`_ingerido_em` por `url`) é papel da camada silver.
+
+### Checklist: nova ingestão
+
+1. **Código** em `ingestoes/<nome>/`: `main.py` (entrypoint, configurado só por variáveis de
+   ambiente), `requirements.txt`, `Dockerfile` (build a partir da raiz) e `tests/`.
+   Rodar local com `DRY_RUN=true python -m ingestoes.<nome>.main`.
+2. **Infra** em `infra/terraform/<nome>.tf`: dataset, tabelas (schema versionado), service
+   account **dedicada** com acesso só ao próprio dataset, e `output`s do dataset e da SA.
+3. **CI** (`ci.yml`): linha nova na matrix do job `docker`. Dependências em `requirements-dev.txt`.
+4. **CD** (`cd.yml`): linha nova na matrix do `build`.
+5. **Deploy** (`_deploy.yml`): incluir os outputs novos no loop do `terraform apply`, um passo
+   `Job <nome>: deploy + execução` e o smoke test das tabelas.
+6. PR → CI verde + `terraform plan` mostrando só os recursos novos → merge → hml → aprovação → prd.

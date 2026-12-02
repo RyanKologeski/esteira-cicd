@@ -63,13 +63,20 @@ jobs:
           terraform validate
 
   docker:
-    name: Docker build (sem push)
+    name: Docker build ${{ matrix.imagem }} (sem push)
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    strategy:
+      matrix:
+        include:
+          - imagem: esteira-job
+            dockerfile: Dockerfile
+          - imagem: swapi
+            dockerfile: ingestoes/swapi/Dockerfile
     steps:
       - uses: actions/checkout@v5
       - name: docker build
-        run: docker build -t esteira-job:ci .
+        run: docker build -f "${{ matrix.dockerfile }}" -t "${{ matrix.imagem }}:ci" .
 
   plan-hml:
     name: Terraform plan (hml)
