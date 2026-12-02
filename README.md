@@ -1,0 +1,56 @@
+# esteira-cicd
+
+Lab de esteira CI/CD de ponta a ponta no GCP com GitHub Actions:
+**PR → CI → merge → build da imagem → Artifact Registry → Terraform (GCS + BigQuery) → Cloud Run Job → smoke test**.
+
+Autenticação GitHub → GCP por **Workload Identity Federation** (OIDC). Nenhuma chave JSON de service account.
+
+## Fluxo
+
+```
+Pull request ──► CI: ruff · pytest · terraform fmt/validate · docker build · terraform plan (hml)
+
+push na main ──► CD:
+                 build ─► imagem :<sha> no Artifact Registry (uma vez só)
+                   └─► deploy hml (_deploy.yml, environment "hml")
+                         terraform apply ─► bucket, dataset, tabela, SA do job
+                         gcloud run jobs deploy ─► job-esteira-hml com a imagem :<sha>
+                         gcloud run jobs execute --wait
+                         smoke test ─► existe linha no BigQuery com versao = <sha>
+```
+
+## Estrutura
+
+| Caminho | O quê |
+|---|---|
+| `app/` | Job Python: grava um JSON no bucket e uma linha no BigQuery por execução |
+| `Dockerfile` | Imagem do job (python:3.13-slim, usuário não-root) |
+| `infra/bootstrap/bootstrap.sh` | Setup único por projeto: APIs, bucket do tfstate, Artifact Registry, WIF, SA de deploy |
+| `infra/terraform/` | Recursos por ambiente; state em `gs://<projeto>-tfstate/<ambiente>` |
+| `infra/terraform/envs/<ambiente>.tfvars` | Valores de cada ambiente |
+| `.github/workflows/ci.yml` | CI (PR e push) |
+| `.github/workflows/cd.yml` | CD (push na main): build uma vez + promoção pelos ambientes |
+| `.github/workflows/_deploy.yml` | Workflow reutilizável de deploy de um ambiente |
+
+## Configuração no GitHub
+
+Variáveis do repositório: `GCP_REGION`, `AR_PROJECT_ID`, `AR_REPO`, `WIF_PROVIDER`, `DEPLOY_SA`,
+`GCP_PROJECT_ID`, `TFSTATE_BUCKET` (as quatro últimas servem ao `terraform plan` do CI).
+
+Variáveis de cada GitHub Environment (`hml`, depois `prd`): `GCP_PROJECT_ID`, `WIF_PROVIDER`,
+`DEPLOY_SA`, `TFSTATE_BUCKET`.
+
+## Novo projeto / ambiente
+
+```bash
+PROJECT_ID=<projeto> GITHUB_REPO=RyanKologeski/esteira-cicd ./infra/bootstrap/bootstrap.sh
+```
+
+O script imprime os valores para as variáveis do GitHub Environment.
+
+## Rodar local
+
+```bash
+pip install -r requirements-dev.txt
+ruff check . && ruff format --check . && pytest
+```
