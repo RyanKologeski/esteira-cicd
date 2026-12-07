@@ -1,0 +1,4 @@
+# Dependências da imagem, com versões fixas.
+google-cloud-bigquery==3.47.0
+google-cloud-secret-manager==2.31.0
+google-cloud-storage==3.17.1

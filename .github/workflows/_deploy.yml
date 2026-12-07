@@ -1,7 +1,11 @@
-# Workflow reutilizável: deploy de UM ambiente.
-#   1. terraform apply: cria/atualiza a infra de TODAS as ingestões (Jobs incluídos)
-#   2. troca a imagem SÓ dos Jobs das ingestões alteradas (nada mais no Job muda)
-#   3. confere que cada Job ficou com a imagem esperada
+# Workflow reutilizável: deploy das ingestões em UM ambiente.
+#   1. terraform apply: cria/atualiza a infra de TODAS as ingestões do ambiente
+#      (Jobs incluídos) e os repositórios de imagens das marcas (ingestao-<marca>).
+#      Com bloquear_destruicao (prd), para antes do apply se o plano destruir algo.
+#   2. com origem_imagens (prd): copia a imagem testada em hml para o repositório
+#      da mesma marca neste ambiente, com o mesmo digest
+#   3. troca a imagem SÓ dos Jobs das ingestões alteradas (nada mais no Job muda)
+#   4. confere que cada Job ficou com a imagem esperada
 # Não executa nenhum Job.
 name: _deploy
 
@@ -9,26 +13,52 @@ on:
   workflow_call:
     inputs:
       ambiente:
+        description: hml ou prd (também é o environment do GitHub e a pasta envs/<ambiente>)
         type: string
         required: true
+      projeto:
+        type: string
+        required: true
+      wif_provider:
+        type: string
+        required: true
+      service_account:
+        type: string
+        required: true
+      origem_imagens:
+        description: >-
+          Só em prd: endereço dos repositórios de hml (<região>-docker.pkg.dev/<projeto>),
+          de onde a imagem é copiada. Vazio em hml, onde o CD acabou de gravar a imagem.
+        type: string
+        required: false
+        default: ""
       ingestoes:
-        description: Lista JSON das ingestões alteradas (ex. ["swapi"])
+        description: Lista JSON das ingestões alteradas, como <marca>/<fonte> (ex. ["lab/swapi"])
         type: string
         required: true
       tag:
-        description: Tag das imagens no Artifact Registry (SHA do commit)
+        description: Tag das imagens (SHA do commit)
         type: string
         required: true
+      bloquear_destruicao:
+        description: >-
+          Falha antes do apply se o plano destruir ou recriar qualquer recurso (prd).
+          Tirar uma ingestão ou um secret do ambiente vira uma ação manual, com confirmação.
+        type: boolean
+        required: false
+        default: false
 
 env:
   TF_VERSION: "1.17.0"
-  TF_DIR: infra/terraform
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  REGIAO: us-central1
 
 jobs:
   deploy:
     name: Deploy ${{ inputs.ambiente }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     environment: ${{ inputs.ambiente }}
     concurrency:
       group: deploy-${{ inputs.ambiente }}
@@ -38,18 +68,17 @@ jobs:
       id-token: write
     env:
       AMBIENTE: ${{ inputs.ambiente }}
-      PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
-      REGION: ${{ vars.GCP_REGION }}
-      REGISTRO: ${{ vars.GCP_REGION }}-docker.pkg.dev/${{ vars.AR_PROJECT_ID }}/${{ vars.AR_REPO }}
-      TAG: ${{ inputs.tag }}
+      PROJETO: ${{ inputs.projeto }}
+      ORIGEM_IMAGENS: ${{ inputs.origem_imagens }}
       INGESTOES: ${{ inputs.ingestoes }}
+      TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
       - uses: google-github-actions/auth@v3
         with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOY_SA }}
+          workload_identity_provider: ${{ inputs.wif_provider }}
+          service_account: ${{ inputs.service_account }}
 
       - uses: google-github-actions/setup-gcloud@v3
 
@@ -58,15 +87,37 @@ jobs:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
 
-      - name: terraform apply
-        working-directory: ${{ env.TF_DIR }}
+      - uses: imjasonh/setup-crane@v0.7
+        if: inputs.origem_imagens != ''
+
+      - name: Login no Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: terraform plan
+        working-directory: infra/terraform/envs/${{ inputs.ambiente }}
         run: |
-          terraform init -input=false \
-            -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" \
-            -backend-config="prefix=${AMBIENTE}"
-          terraform apply -input=false -auto-approve -no-color \
-            -var-file="envs/${AMBIENTE}.tfvars" \
-            -var="project_id=${PROJECT_ID}"
+          terraform init
+          terraform plan -no-color -out=tfplan
+
+      - name: Conferir que o plano não destrói nada
+        if: inputs.bloquear_destruicao
+        working-directory: infra/terraform/envs/${{ inputs.ambiente }}
+        run: |
+          destruidos=$(terraform show -json tfplan | jq -r '
+            .resource_changes[]?
+            | select(.change.actions | index("delete"))
+            | "\(.change.actions | join("+")) \(.address)"')
+          if [ -n "$destruidos" ]; then
+            echo "::error::o plano de ${AMBIENTE} destrói ou recria recursos; nada foi aplicado. Remoção em ${AMBIENTE} é manual."
+            echo "$destruidos"
+            { echo "### Plano bloqueado: destrói recursos em ${AMBIENTE}"; echo '```'; echo "$destruidos"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "Plano sem destruição."
+
+      - name: terraform apply
+        working-directory: infra/terraform/envs/${{ inputs.ambiente }}
+        run: terraform apply -no-color tfplan
 
       - name: Trocar a imagem dos Jobs alterados
         run: |
@@ -75,13 +126,25 @@ jobs:
             echo "Nenhuma ingestão alterada: só infraestrutura." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          for nome in $(echo "$INGESTOES" | jq -r '.[]'); do
-            job="ingestao-${nome}"
-            imagem="${REGISTRO}/${nome}:${TAG}"
+          saidas=$(terraform -chdir="infra/terraform/envs/${AMBIENTE}" output -json ingestoes)
+          for ingestao in $(echo "$INGESTOES" | jq -r '.[]'); do
+            job=$(echo "$saidas" | jq -r --arg i "$ingestao" '.[$i].job')
+            [ -n "$job" ] && [ "$job" != "null" ] || { echo "::error::sem Job para $ingestao"; exit 1; }
+            repositorio=$(echo "$saidas" | jq -r --arg i "$ingestao" '.[$i].repositorio')
+            marca="${ingestao%%/*}"
+            fonte="${ingestao#*/}"
+            imagem="${repositorio}/conector-${fonte//_/-}:${TAG}"
+            if [ -n "$ORIGEM_IMAGENS" ]; then
+              # A mesma imagem testada em hml, copiada com o mesmo digest.
+              origem="${ORIGEM_IMAGENS}/ingestao-${marca}/conector-${fonte//_/-}:${TAG}"
+              crane copy "$origem" "$imagem"
+              [ "$(crane digest "$origem")" = "$(crane digest "$imagem")" ] || {
+                echo "::error::digest diferente entre $origem e $imagem"; exit 1; }
+            fi
             gcloud run jobs update "$job" --image="$imagem" \
-              --project="$PROJECT_ID" --region="$REGION" --quiet
-            atual=$(gcloud run jobs describe "$job" --project="$PROJECT_ID" --region="$REGION" \
+              --project="$PROJETO" --region="$REGIAO" --quiet
+            atual=$(gcloud run jobs describe "$job" --project="$PROJETO" --region="$REGIAO" \
               --format='value(spec.template.spec.template.spec.containers[0].image)')
             [ "$atual" = "$imagem" ] || { echo "::error::$job ficou com $atual"; exit 1; }
-            echo "- \`$job\` → \`${nome}:${TAG:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
+            echo "- \`$job\` → \`conector-${fonte//_/-}:${TAG:0:7}\`" >> "$GITHUB_STEP_SUMMARY"
           done

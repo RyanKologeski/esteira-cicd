@@ -1,2 +1,14 @@
+# Fim de linha LF para todos os arquivos de texto (evita quebrar scripts .sh no Windows)
 * text=auto eol=lf
+
+# Scripts do Windows mantêm CRLF
 *.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binários
+*.docx binary
+*.pptx binary
+*.pdf binary
+*.png binary
+*.jpg binary

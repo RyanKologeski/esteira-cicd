@@ -1,86 +1,68 @@
 # esteira-cicd
 
-Lab de plataforma de ingestão no GCP com GitHub Actions. Cada ingestão é uma **pasta com um
-contrato**: o engenheiro escreve o código do jeito que quiser e a plataforma cuida de
-infraestrutura, imagem e deploy em hml e prd.
+Laboratório de uma plataforma de ingestão no GCP com GitHub Actions e Terraform. Cada ingestão é **uma pasta com um contrato**: o engenheiro escreve a extração do jeito que quiser, preenche um manifesto (`ingestao.yaml`) e abre um PR. A esteira cria a infraestrutura, gera a imagem e implanta em hml e prd, **só para o que mudou**.
 
-## Nova ingestão: o que o engenheiro faz
+## Subir uma ingestão nova
 
-Terminou o código? Então:
+Siga o **[guia: como subir uma nova ingestão](docs/guia-nova-ingestao.md)**. Em resumo:
 
-1. **Copie `ingestoes/_template/`** para `ingestoes/<nome>/` e coloque o seu código lá dentro
-   (API, banco, arquivo: estrutura livre).
-2. **Preencha o `ingestao.yaml`**: nome, descrição, domínio, dono, tabelas e, se precisar,
-   recursos e variáveis.
-3. **Crie `schemas/<tabela>.json`** para cada tabela (só as colunas do seu dado).
-4. **Ajuste o `Dockerfile`** se precisar (driver de banco, pacotes do sistema).
-5. **Abra o PR.**
-
-Ele **não escreve Terraform nem mexe em workflow**. O contrato completo está em
-[ingestoes/_template/README.md](ingestoes/_template/README.md).
+```bash
+git checkout -b feat/ingestao-<fonte>
+cp -r ingestion/batch/_template ingestion/batch/lab/<fonte>
+# código, ingestao.yaml, schemas/<tabela>.json, docs/fontes/lab/<fonte>.md, governance/contratos/lab/<dominio>/<fonte>/
+uv run ruff format . && uv run ruff check . && uv run pytest
+git push -u origin feat/ingestao-<fonte>   # PR: CI + plan comentado → merge → CD implanta em hml
+```
 
 ```
-ingestoes/<nome>/
+ingestion/batch/<marca>/<fonte>/
 ├── (seu código)
-├── ingestao.yaml       manifesto: o único arquivo de "infra"
-├── schemas/<tabela>.json
-├── Dockerfile          a partir do template
-├── requirements.txt
-└── tests/              recomendado
+├── ingestao.yaml          manifesto: o único arquivo de "infra" que você escreve
+├── schemas/<tabela>.json  colunas de cada tabela bronze
+├── Dockerfile             a partir do template
+├── requirements.txt       versões fixas
+└── tests/                 recomendado
 ```
 
 ## O que a plataforma faz
 
 ```
-PR ─► CI: ruff · contrato de todos os manifestos · testes + docker build SÓ das ingestões alteradas
-         · terraform plan (hml): mostra o que o merge vai criar/alterar
-merge ─► CD: detecta ingestões alteradas ─► build + push SÓ delas (tag = SHA, versão embutida)
-         ─► hml: terraform apply + troca a imagem dos Jobs alterados
-         ─► aprovação ─► prd: o mesmo, com as MESMAS imagens
+PR    ─► CI: ruff · contrato de TODAS as ingestões · pre-commit · testes + docker build SÓ das alteradas
+      ─► Terraform: fmt · validate · tflint · plan de hml e prd comentado no PR
+merge ─► CD: build + push SÓ das alteradas (ingestao-<marca>, tag = SHA)
+      ─► hml: terraform apply + troca a imagem SÓ dos Jobs alterados
+à mão ─► prd (Run workflow + implantar_prd, só PRD_APROVADORES): apply + cópia da MESMA imagem
 ```
 
-- **O CD nunca executa Jobs.** Execução é do orquestrador; neste lab, o workflow
-  **Executar ingestão** (`workflow_dispatch`: ambiente, ingestão, data de referência).
-- **Idempotência por `DATA_REFERENCIA`.** As tabelas são particionadas por `_data_referencia`,
-  e a carga substitui a partição. Rodar de novo a mesma data não duplica dados.
-- **Para cada `ingestao.yaml`, o Terraform cria:** SA `ing-<nome>`, dataset `bronze_<nome>`,
-  tabelas (schema + colunas `_...` da plataforma), permissões e o Cloud Run Job
-  `ingestao-<nome>`. A imagem do Job é do CD (`ignore_changes`).
-
-| Ingestão | Estilo do código | Fonte | Carga |
-|---|---|---|---|
-| `swapi` | Módulos (`cliente`, `transformar`, `main`) | API pública paginada | Snapshot diário |
-| `thelook` | Script único + `consulta.sql` | "Banco" (BigQuery público) | Incremental D-1 |
+- **O CD nunca executa uma ingestão.** Execução: `gcloud run jobs execute conector-<fonte>-<marca>` (ou um orquestrador).
+- **Rodar de novo não duplica:** a carga é idempotente (`MERGE` pela chave, no `carga_bigquery.py` do template).
+- **Para cada `ingestao.yaml`, o Terraform cria:** dataset `<marca>_bronze_<fonte>`, as tabelas (schema + colunas técnicas, partição em `_ingested_at`), os secrets vazios e o Cloud Run Job `conector-<fonte>-<marca>`, que roda como `sa-<marca>-ingest`.
+- **Por marca:** `sa-<marca>-ingest`, bucket `esteira-cicd-<amb>-<marca>-landing` e repositório de imagens `ingestao-<marca>`.
 
 ## Ambientes
 
-| Ambiente | Projeto GCP | Gate | WIF aceita |
-|---|---|---|---|
-| hml | `esteira-cicd-hml` (também hospeda o Artifact Registry) | automático | qualquer workflow do repo |
-| prd | `esteira-cicd-prd` (lê as imagens do AR de hml) | aprovação manual | só jobs no environment `prd` (`repository_id` + `environment == 'prd'`) |
+| Ambiente | Projeto GCP | Deploy |
+|---|---|---|
+| hml | `esteira-cicd-hml` | Automático, a cada merge na `main` |
+| prd | `esteira-cicd-prd` | À mão, por quem está em `PRD_APROVADORES`; só as ingestões com `ambientes: [hml, prd]` |
 
-## Estrutura da plataforma
+## Estrutura
 
 | Caminho | O quê |
 |---|---|
-| `ingestoes/_template/` | Template e contrato (Dockerfile, manifesto de exemplo, `carga_bigquery.py`) |
-| `tests/` | Contrato dos manifestos e detecção de mudanças (descobrem as ingestões sozinhos) |
-| `infra/terraform/ingestoes.tf` | Descobre os manifestos e chama o módulo `ingestao` para cada um |
-| `infra/terraform/modules/ingestao/` | Tudo o que uma ingestão precisa num ambiente |
+| `ingestion/batch/_template/` | Template e contrato (Dockerfile, manifesto, `plataforma.py`, `carga_bigquery.py`) |
+| `ingestion/batch/<marca>/<fonte>/` | As ingestões |
+| `infra/terraform/` | Módulos `marca`, `ingestao` e `plataforma`; ambientes `envs/hml` e `envs/prd` |
 | `infra/scripts/detectar_ingestoes.py` | Quais ingestões um conjunto de commits alterou |
-| `infra/bootstrap/bootstrap.sh` | Setup único por projeto: APIs, tfstate, AR, WIF, SA de deploy |
-| `.github/workflows/` | `ci.yml`, `cd.yml`, `_deploy.yml` (por ambiente), `executar.yml` |
+| `infra/scripts/bootstrap/` | O que fica fora do Terraform: federação, SAs do pipeline, papéis de projeto |
+| `tests/` | Contrato das ingestões e detecção de mudanças (descobrem as ingestões sozinhos) |
+| `docs/` | [Guia de nova ingestão](docs/guia-nova-ingestao.md), [a esteira por dentro](docs/infraestrutura-e-cicd.md), modelos de fonte e runbook |
+| `governance/` | Contratos de dados por marca, domínio e fonte |
+| `.github/workflows/` | `ci.yml`, `terraform.yml`, `cd-ingestao.yml`, `_deploy.yml` |
 
-## Bootstrap de um projeto novo
+## Ferramentas
 
 ```bash
-PROJECT_ID=<projeto> GITHUB_REPO=RyanKologeski/esteira-cicd ./infra/bootstrap/bootstrap.sh
-
-# prd: sem AR próprio (lê o de hml) e WIF restrita ao environment
-PROJECT_ID=esteira-cicd-prd AR_PROJECT_ID=esteira-cicd-hml GITHUB_REPO=RyanKologeski/esteira-cicd \
-  WIF_CONDITION="assertion.repository_id=='1480016344' && assertion.environment=='prd'" \
-  ./infra/bootstrap/bootstrap.sh
+uv sync --all-packages        # ruff, pytest, pre-commit
+uv run pre-commit install     # verificações a cada commit (gitleaks, arquivos de dados)
 ```
-
-A SA de deploy recebe `projectIamAdmin` **condicional**: ela só pode conceder
-`roles/bigquery.jobUser`, que é o papel de projeto de que as SAs das ingestões precisam.
