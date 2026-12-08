@@ -9,7 +9,7 @@ marca: lab                # = nome da pasta da marca (ingestion/batch/<marca>/<f
 descricao: Extrai dados de teste da API de star wars
 dominio: pessoas              # área dona do dado, snake_case (comercial, financeiro, pessoas...)
 dono: engenharia-dados        # rótulo de custo
-ambientes: [hml]              # onde a ingestão existe: [hml] em teste; [hml, prd] quando estiver pronta
+ambientes: [hml, prd]              # onde a ingestão existe: [hml] em teste; [hml, prd] quando estiver pronta
 
 tabelas:                      # cada uma exige schemas/<nome>.json
   - nome: people
