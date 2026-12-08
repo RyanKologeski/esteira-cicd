@@ -63,6 +63,11 @@ merge ─► CD: build + push SÓ das alteradas (ingestao-<marca>, tag = SHA)
 ## Ferramentas
 
 ```bash
-uv sync --all-packages        # ruff, pytest, pre-commit
-uv run pre-commit install     # verificações a cada commit (gitleaks, arquivos de dados)
+uv sync --all-packages             # ruff, pytest, pre-commit
+uv run pre-commit install          # liga as verificações a cada commit
+uv run pre-commit run --all-files  # roda as mesmas verificações no repositório inteiro, como o CI
 ```
+
+O pre-commit roda o ruff (lint e formatação), o nbstripout (saída de notebooks), o gitleaks (segredos), o bloqueio de arquivos de dados (`.csv`, `.parquet` etc., por LGPD) e verificações gerais de arquivo: YAML e TOML válidos, arquivo novo acima de 500 KB, marcador de conflito, espaço no fim da linha e quebra de linha no fim do arquivo. A lista completa está no [.pre-commit-config.yaml](.pre-commit-config.yaml).
+
+No commit, ele olha só os arquivos que entram no commit; com `--all-files`, olha todos. Algumas verificações (ruff, nbstripout, espaços e fim de linha) **corrigem o arquivo sozinhas** e mesmo assim falham: confira a mudança, rode `git add` e repita.
