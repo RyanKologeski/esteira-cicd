@@ -73,7 +73,7 @@ Um serviço novo (Pub/Sub, Composer, Dataproc...) começa por aqui: o papel entr
 
 | Workflow | Quando | O que faz | Identidade |
 |---|---|---|---|
-| **CI** (`ci.yml`) | Todo PR e push na `main` | `ruff`, contrato de **todas** as ingestões, testes da plataforma, `pre-commit` (gitleaks, arquivos de dados). Detecta as ingestões alteradas e roda os testes e o `docker build` **só delas** | Nenhuma |
+| **CI** (`ci.yml`) | Todo PR e push na `main` | `ruff`, contrato de **todas** as ingestões, testes da plataforma, `pre-commit` em todos os arquivos (ruff, nbstripout, gitleaks, arquivos de dados, YAML/TOML, arquivos grandes; lista no `.pre-commit-config.yaml`). Detecta as ingestões alteradas e roda os testes e o `docker build` **só delas** | Nenhuma |
 | **Terraform** (`terraform.yml`) | PR que toca `infra/terraform/`, um `ingestao.yaml` ou `schemas/` | `fmt`, `validate` e `tflint` de hml e prd; `plan` de cada ambiente comentado no PR e atualizado a cada push | `sa-cicd-plan` |
 | **CD ingestões** (`cd-ingestao.yml`) | Push na `main` que toca `ingestion/batch/` ou `infra/terraform/`; ou *Run workflow* | Detecta as ingestões alteradas (no *Run workflow*: todas), build e push **só delas**, deploy de hml; prd só no *Run workflow* com `implantar_prd` | `sa-cicd-apply` |
 | `_deploy.yml` | Chamado pelo CD, uma vez por ambiente | `plan` → (prd: bloqueia se o plano destruir algo) → `apply` → (prd: copia a imagem de hml, mesmo digest) → troca a imagem dos Jobs alterados → confere | `sa-cicd-apply` do ambiente |

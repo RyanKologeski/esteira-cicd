@@ -269,6 +269,7 @@ Nada de valores reais nesses arquivos: só estruturas e exemplos inventados.
 uv run ruff format .
 uv run ruff check . --fix
 uv run pytest
+uv run pre-commit run --all-files   # as verificações do commit no repositório inteiro, como o CI
 
 # na pasta: os seus testes, com as dependências da ingestão
 cd ingestion/batch/<marca>/<fonte>
@@ -293,7 +294,7 @@ Preencha o checklist do PR. O GitHub roda:
 
 | Workflow | O que faz | O que conferir |
 |---|---|---|
-| **CI** → Lint, testes e segredos | ruff, contrato de todas as ingestões, gitleaks, bloqueio de arquivos de dados | Verde |
+| **CI** → Lint, testes e segredos | ruff, contrato de todas as ingestões, pre-commit (gitleaks, arquivos de dados, notebooks, arquivos grandes) | Verde |
 | **CI** → Ingestão `<fonte>` | Seus testes e o `docker build`, **só da sua pasta** | Verde |
 | **Terraform** → plan (hml, e prd quando ligado) | Comentado no PR | **Só criações** da sua fonte: 1 dataset, N tabelas, N secrets, 1 Job e as permissões. **Nenhum** `update` ou `destroy` em outra coisa |
 
