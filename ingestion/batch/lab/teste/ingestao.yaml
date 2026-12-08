@@ -16,7 +16,7 @@ tabelas:                      # cada uma exige schemas/<nome>.json
     descricao: Registros de personagens de star wars   # opcional
 
 segredos:                     # opcional: viram <marca>-<fonte>-<sufixo>; o valor é cadastrado depois
-  - api-star-wars-token       #viraria lab-teste-api-star-wars-token 
+  - api-star-wars-token       #viraria lab-teste-api-star-wars-token
 
 recursos:                     # opcional (valores padrão abaixo)
   cpu: "1"
