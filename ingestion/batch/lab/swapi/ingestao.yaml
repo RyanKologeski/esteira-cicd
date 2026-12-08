@@ -1,0 +1,32 @@
+# Manifesto da ingestão: o ÚNICO arquivo de infraestrutura que o engenheiro escreve.
+# A plataforma (Terraform) lê este arquivo e cria, em cada ambiente:
+#   dataset <marca>_bronze_<fonte>, as tabelas (schema + colunas técnicas),
+#   os secrets VAZIOS (com acesso da sa-<marca>-ingest) e o Cloud Run Job conector-<fonte>-<marca>.
+
+fonte: swapi                # = nome da pasta da fonte: snake_case minúsculo
+nome_exibicao: Star_Wars        # opcional: nome da fonte nas descrições
+marca: lab                # = nome da pasta da marca (ingestion/batch/<marca>/<fonte>/)
+descricao: Traz dados da API do Star Wars (SWAPI) para o BigQuery.  # opcional: descrição da ingestão
+dominio: pessoas              # área dona do dado, snake_case (comercial, financeiro, pessoas...)
+dono: engenharia-dados        # rótulo de custo
+ambientes: [hml]              # onde a ingestão existe: [hml] em teste; [hml, prd] quando estiver pronta
+
+tabelas:                      # cada uma exige schemas/<nome>.json
+  - nome: people
+    descricao: Registros de bonecos do Star Wars   # opcional
+
+segredos:                     # opcional: viram <marca>-<fonte>-<sufixo>; o valor é cadastrado depois
+  - api-token
+
+recursos:                     # opcional (valores padrão abaixo)
+  cpu: "1"
+  memoria: 512Mi
+  timeout: 3600s
+  tentativas: 0               # retries do Cloud Run: seguro porque a carga é idempotente
+  tasks: 1                    # paralelismo por objeto: o código divide por CLOUD_RUN_TASK_INDEX
+  paralelismo: 1
+
+variaveis:                    # opcional: configuração NÃO secreta
+  VARIAVEL_DO_INGESTAO_YAML: "Apenas um exemplo"
+
+# rede: privada              # opcional: só se a fonte responde apenas na rede interna (ex.: banco pela VPN)
