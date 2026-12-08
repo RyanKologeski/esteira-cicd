@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sys
+
 import requests as rq
 
 from carga_bigquery import colunas_tecnicas, mesclar
@@ -24,7 +25,7 @@ def extrair() -> list[dict]:
     dados = rq.get("https://swapi.dev/api/people/1").json()
     return [dados]
 
- 
+
 def main() -> int:
     amb = Ambiente.ler()
     batch_id = novo_batch_id()
