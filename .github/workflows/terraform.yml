@@ -1,0 +1,144 @@
+# Terraform: verificação (hml e prd) em todo PR que toca a infraestrutura e
+# plan de cada ambiente comentado no PR (prd só com PRD_CI_ATIVO = "true").
+# O apply é feito pelo CD (cd-ingestao.yml), junto com a troca de imagem dos
+# Jobs, depois do merge na main.
+#
+# O Terraform lê os manifestos das ingestões (ingestao.yaml e schemas/): por
+# isso eles também disparam este workflow.
+#
+# Os jobs que acessam o GCP só rodam quando a variável do repositório
+# TF_CI_ATIVO for "true" (depois do bootstrap da Workload Identity Federation,
+# infra/scripts/bootstrap/cicd_github_wif.sh). Sem chave de service account.
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - "ingestion/batch/*/*/ingestao.yaml"
+      - "ingestion/batch/*/*/schemas/**"
+      - ".github/workflows/terraform.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TF_VERSION: "1.17.0"
+  TFLINT_VERSION: "v0.65.0"
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  verificar:
+    name: fmt, validate e tflint (${{ matrix.ambiente }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        ambiente: [hml, prd]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+
+      - uses: terraform-linters/setup-tflint@v6
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+
+      - name: terraform fmt
+        run: terraform fmt -recursive -check infra/terraform
+
+      - name: terraform validate (sem backend)
+        working-directory: infra/terraform/envs/${{ matrix.ambiente }}
+        run: |
+          terraform init -backend=false
+          terraform validate
+
+      - name: tflint
+        working-directory: infra/terraform/envs/${{ matrix.ambiente }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          tflint --init --config="$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl"
+          tflint --config="$GITHUB_WORKSPACE/infra/terraform/.tflint.hcl" --format=compact
+
+  plan:
+    name: plan (${{ matrix.ambiente }})
+    needs: verificar
+    if: github.event_name == 'pull_request' && vars.TF_CI_ATIVO == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+      pull-requests: write
+    strategy:
+      fail-fast: false
+      matrix:
+        ambiente: ${{ fromJSON(vars.PRD_CI_ATIVO == 'true' && '["hml","prd"]' || '["hml"]') }}
+    env:
+      TF_DIR: infra/terraform/envs/${{ matrix.ambiente }}
+      # Cada ambiente tem o próprio pool de identidades e a própria sa-cicd-plan.
+      WIF_PROVIDER: projects/${{ matrix.ambiente == 'prd' && '945162401443' || '458769230253' }}/locations/global/workloadIdentityPools/github/providers/esteira-cicd
+      SA_PLAN: sa-cicd-plan@esteira-cicd-${{ matrix.ambiente }}.iam.gserviceaccount.com
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.SA_PLAN }}
+
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+
+      - name: terraform plan
+        id: plan
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform init
+          set +e
+          terraform plan -no-color -detailed-exitcode -out=tfplan > plan.txt 2>&1
+          codigo=$?
+          set -e
+          cat plan.txt
+          echo "codigo=$codigo" >> "$GITHUB_OUTPUT"
+          # 0 = sem mudanças, 2 = com mudanças, 1 = erro
+          [ "$codigo" -ne 1 ]
+
+      - name: Comentar o plan no PR
+        if: always() && steps.plan.outcome != 'skipped'
+        uses: actions/github-script@v9
+        env:
+          TF_DIR: ${{ env.TF_DIR }}
+          AMBIENTE: ${{ matrix.ambiente }}
+          CODIGO: ${{ steps.plan.outputs.codigo }}
+        with:
+          script: |
+            const fs = require('fs');
+            const caminho = `${process.env.TF_DIR}/plan.txt`;
+            let texto = fs.existsSync(caminho) ? fs.readFileSync(caminho, 'utf8') : 'plan não gerado';
+            const limite = 60000;
+            if (texto.length > limite) texto = '... (truncado)\n' + texto.slice(-limite);
+            const resumo = { '0': 'sem mudanças', '2': 'com mudanças', '1': 'erro' }[process.env.CODIGO] ?? 'erro';
+            const marcador = `<!-- terraform-plan-${process.env.AMBIENTE} -->`;
+            const corpo = `${marcador}\n### Terraform plan (${process.env.AMBIENTE}): ${resumo}\n\n<details><summary>Saída</summary>\n\n\`\`\`\n${texto}\n\`\`\`\n</details>`;
+            const { owner, repo } = context.repo;
+            const issue_number = context.issue.number;
+            const comentarios = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number });
+            const anterior = comentarios.find(c => c.body && c.body.includes(marcador));
+            if (anterior) {
+              await github.rest.issues.updateComment({ owner, repo, comment_id: anterior.id, body: corpo });
+            } else {
+              await github.rest.issues.createComment({ owner, repo, issue_number, body: corpo });
+            }

@@ -1,0 +1,48 @@
+# Verificações que rodam a cada `git commit`.
+# Ativar uma vez por clone:  uv run pre-commit install
+# Rodar em tudo manualmente: uv run pre-commit run --all-files
+
+repos:
+  # Verificações gerais de arquivos
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+        exclude: \.md$
+
+  # Detecção de segredos (tokens, senhas, chaves)
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.0
+    hooks:
+      - id: gitleaks
+
+  # Ferramentas do próprio projeto, nas versões do uv.lock
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+      - id: nbstripout
+        name: limpar saída de notebooks
+        entry: uv run --frozen nbstripout
+        language: system
+        files: \.ipynb$
+      - id: bloquear-arquivos-de-dados
+        name: bloquear arquivos de dados (LGPD)
+        entry: "Arquivos de dados não podem ser commitados. Use dados sintéticos em .json nas fixtures."
+        language: fail
+        files: \.(csv|parquet|avro|jsonl|xlsx|xls)$

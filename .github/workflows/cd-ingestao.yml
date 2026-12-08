@@ -1,0 +1,192 @@
+# CD das ingestões:
+#   1. detecta QUAIS ingestões mudaram (no push) ou pega todas (no Run workflow)
+#   2. build + push SÓ delas no repositório da marca em hml, ingestao-<marca>
+#      (tag = SHA, versão embutida)
+#   3. hml (a cada push na main): terraform apply + troca a imagem SÓ dos Jobs alterados
+#   4. prd (só no Run workflow, ver abaixo): terraform apply + COPIA a imagem testada
+#      em hml para o ingestao-<marca> de prd (mesmo digest) + troca a imagem dos Jobs.
+#      Só vão a prd as ingestões com "ambientes: [hml, prd]" no manifesto,
+#      e o deploy de prd falha se o plano destruir ou recriar qualquer recurso.
+# O CD NUNCA executa os Jobs: quem executa é o orquestrador.
+#
+# Só roda com a variável do repositório TF_CI_ATIVO = "true" (como o terraform.yml).
+# prd só roda com PRD_CI_ATIVO = "true", à mão ("Run workflow" com "implantar_prd"
+# marcado) e só se quem disparou estiver em PRD_APROVADORES (logins do GitHub
+# separados por vírgula). Revisor obrigatório no environment, em repositório
+# privado, só existe no GitHub Enterprise: esta checagem faz esse papel.
+#
+name: CD ingestões
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ingestion/batch/**"
+      - "infra/terraform/**"
+      - ".github/workflows/cd-ingestao.yml"
+      - ".github/workflows/_deploy.yml"
+  workflow_dispatch: # reimplanta TODAS as ingestões
+    inputs:
+      implantar_prd:
+        description: Implantar também em prd (depois de hml)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-main
+  cancel-in-progress: false
+
+env:
+  # Repositórios das marcas em hml: <REGISTRO_HML>/ingestao-<marca>
+  REGISTRO_HML: us-central1-docker.pkg.dev/esteira-cicd-hml
+  WIF_PROVIDER: projects/458769230253/locations/global/workloadIdentityPools/github/providers/esteira-cicd
+  SA_APPLY: sa-cicd-apply@esteira-cicd-hml.iam.gserviceaccount.com
+
+jobs:
+  detectar:
+    name: Detectar ingestões alteradas
+    if: vars.TF_CI_ATIVO == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      ingestoes: ${{ steps.detectar.outputs.ingestoes }}
+      # Das ingestões acima, só as com prd em "ambientes:" no manifesto.
+      ingestoes_prd: ${{ steps.detectar.outputs.ingestoes_prd }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar PyYAML (leitura de "ambientes:" nos manifestos)
+        run: pip install --quiet "pyyaml==6.0.3"
+
+      - id: detectar
+        env:
+          EVENTO: ${{ github.event_name }}
+          BASE: ${{ github.event.before }}
+          HEAD: ${{ github.sha }}
+        run: |
+          if [ "$EVENTO" = "workflow_dispatch" ]; then
+            selecao=(--todas)
+          else
+            selecao=(--base "$BASE" --head "$HEAD")
+          fi
+          python infra/scripts/detectar_ingestoes.py "${selecao[@]}" --ambiente hml
+          python infra/scripts/detectar_ingestoes.py "${selecao[@]}" --ambiente prd --saida ingestoes_prd
+
+  build:
+    name: Build ${{ matrix.ingestao }}
+    needs: detectar
+    if: needs.detectar.outputs.ingestoes != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # A sa-cicd-apply só aceita tokens de jobs no environment hml.
+    environment: hml
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: true
+      matrix:
+        ingestao: ${{ fromJSON(needs.detectar.outputs.ingestoes) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: google-github-actions/auth@v3
+        with:
+          workload_identity_provider: ${{ env.WIF_PROVIDER }}
+          service_account: ${{ env.SA_APPLY }}
+
+      - uses: google-github-actions/setup-gcloud@v3
+
+      - name: Login no Artifact Registry
+        run: gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
+
+      - name: docker build + push
+        env:
+          INGESTAO: ${{ matrix.ingestao }} # <marca>/<fonte>
+          TAG: ${{ github.sha }}
+        run: |
+          marca="${INGESTAO%%/*}"
+          fonte="${INGESTAO#*/}"
+          # O repositório é criado pelo Terraform quando a marca é cadastrada.
+          gcloud artifacts repositories describe "ingestao-${marca}"             --project=esteira-cicd-hml --location=us-central1 --format='value(name)' >/dev/null || {
+            echo "::error::o repositório ingestao-${marca} não existe em hml: cadastre a marca ${marca} (module \"marca_${marca}\" em infra/terraform/envs/) num PR anterior"
+            exit 1
+          }
+          imagem="${REGISTRO_HML}/ingestao-${marca}/conector-${fonte//_/-}:${TAG}"
+          docker build --build-arg VERSAO="$TAG" -t "$imagem" "ingestion/batch/${INGESTAO}"
+          docker push "$imagem"
+          echo "Imagem publicada: \`$imagem\`" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-hml:
+    name: hml
+    needs: [detectar, build]
+    # Roda mesmo sem ingestão alterada (pode haver mudança só de infra), mas não se o build falhou.
+    if: ${{ !cancelled() && needs.detectar.result == 'success' && needs.build.result != 'failure' }}
+    # O workflow chamado não pode ter mais permissão do que o chamador concede.
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      ambiente: hml
+      projeto: esteira-cicd-hml
+      wif_provider: projects/458769230253/locations/global/workloadIdentityPools/github/providers/esteira-cicd
+      service_account: sa-cicd-apply@esteira-cicd-hml.iam.gserviceaccount.com
+      ingestoes: ${{ needs.detectar.outputs.ingestoes }}
+      tag: ${{ github.sha }}
+
+  autorizar-prd:
+    name: Autorizar prd
+    # Falha (com mensagem) se quem pediu prd não está em PRD_APROVADORES.
+    # Confere github.actor E github.triggering_actor: um "Re-run" feito por outra
+    # pessoa mantém o actor original, mas muda o triggering_actor.
+    if: inputs.implantar_prd == true && vars.PRD_CI_ATIVO == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - env:
+          APROVADORES: ${{ vars.PRD_APROVADORES }}
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          lista=",${APROVADORES// /},"
+          for pessoa in "$ACTOR" "$TRIGGERING_ACTOR"; do
+            if [[ "$lista" != *",${pessoa},"* ]]; then
+              echo "::error::${pessoa} não está em PRD_APROVADORES: só essas pessoas implantam em prd"
+              exit 1
+            fi
+          done
+          echo "prd autorizado para ${TRIGGERING_ACTOR}"
+
+  deploy-prd:
+    name: prd
+    needs: [detectar, deploy-hml, autorizar-prd]
+    # Só depois de hml dar certo, à mão e por quem está em PRD_APROVADORES.
+    if: >-
+      ${{ !cancelled() && needs.deploy-hml.result == 'success'
+      && needs.autorizar-prd.result == 'success' }}
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      ambiente: prd
+      projeto: esteira-cicd-prd
+      wif_provider: projects/945162401443/locations/global/workloadIdentityPools/github/providers/esteira-cicd
+      service_account: sa-cicd-apply@esteira-cicd-prd.iam.gserviceaccount.com
+      # Copia as imagens testadas em hml (mesmo digest) para os repositórios de prd.
+      origem_imagens: us-central1-docker.pkg.dev/esteira-cicd-hml
+      ingestoes: ${{ needs.detectar.outputs.ingestoes_prd }}
+      # Em prd nada é destruído pelo CD: tirar uma ingestão (ou um secret) de prd
+      # é feito à mão, com confirmação.
+      bloquear_destruicao: true
+      tag: ${{ github.sha }}

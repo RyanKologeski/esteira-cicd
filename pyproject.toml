@@ -1,17 +1,51 @@
+# Workspace Python da esteira.
+# Este arquivo não é um pacote: ele reúne as ferramentas de desenvolvimento e a
+# configuração do ruff e do pytest. As ingestões (ingestion/batch/<marca>/<fonte>)
+# têm dependências próprias e ficam fora daqui: cada uma tem o seu requirements.txt.
+
 [project]
 name = "esteira-cicd"
 version = "0.1.0"
-requires-python = ">=3.13"
+description = "Esteira de ingestão no GCP: workspace Python"
+requires-python = ">=3.12"
+dependencies = []
 
+[dependency-groups]
+dev = [
+    "ruff>=0.6",
+    "pytest>=8.3",
+    "pyyaml>=6.0",
+    "pre-commit>=3.8",
+    "nbstripout>=0.7",
+]
+
+[tool.uv]
+package = false
+
+# ---------------------------------------------------------------- ruff
 [tool.ruff]
 line-length = 100
-target-version = "py313"
+target-version = "py312"
+extend-exclude = ["exploracao"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I", "UP", "B"]
+select = [
+    "E",   # pycodestyle (erros)
+    "W",   # pycodestyle (avisos)
+    "F",   # pyflakes: imports e variáveis não usados, nomes indefinidos
+    "I",   # ordenação de imports
+    "B",   # bugbear: armadilhas comuns
+    "UP",  # sintaxe moderna do Python
+    "SIM", # simplificações
+    "PT",  # boas práticas do pytest
+]
 
-# Testes da PLATAFORMA (contrato dos manifestos, detecção de mudanças).
-# Os testes de cada ingestão rodam isolados, dentro da pasta dela, com as dependências dela.
+[tool.ruff.lint.isort]
+known-first-party = ["carga_bigquery", "plataforma"]
+
+# -------------------------------------------------------------- pytest
 [tool.pytest.ini_options]
+# Testes da plataforma (contrato das ingestões, detecção de mudanças). Os testes
+# de cada ingestão rodam na pasta dela, com as dependências dela (CI, job "Ingestão").
 testpaths = ["tests"]
-addopts = ["--import-mode=importlib"]
+addopts = ["--import-mode=importlib", "-ra"]

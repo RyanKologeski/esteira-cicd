@@ -1,0 +1,16 @@
+[
+  {"name": "batch_id", "type": "STRING", "mode": "REQUIRED", "description": "YYYYMMDDTHHMMSSZ-<8 hex>"},
+  {"name": "cod_empresa", "type": "STRING", "mode": "REQUIRED", "description": "Marca dona do lote; base da RLS"},
+  {"name": "fonte", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "objeto", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "dt_carga", "type": "DATE", "mode": "REQUIRED", "description": "Data da carga em UTC"},
+  {"name": "execucao", "type": "STRING", "mode": "NULLABLE", "description": "CLOUD_RUN_EXECUTION"},
+  {"name": "status", "type": "STRING", "mode": "REQUIRED", "description": "iniciado | landing_ok | bronze_ok | falhou | quarentena"},
+  {"name": "linhas", "type": "INTEGER", "mode": "NULLABLE"},
+  {"name": "arquivos", "type": "STRING", "mode": "REPEATED"},
+  {"name": "watermark_ini", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "watermark_fim", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "inicio", "type": "TIMESTAMP", "mode": "NULLABLE"},
+  {"name": "fim", "type": "TIMESTAMP", "mode": "NULLABLE"},
+  {"name": "erro", "type": "STRING", "mode": "NULLABLE", "description": "Mensagem técnica; nunca valores de dados"}
+]

@@ -1,10 +1,72 @@
+# ------------------------------------------------------------------
+# Arquivos locais do agente
+# ------------------------------------------------------------------
+.claude/
+CLAUDE.md
+
+# ------------------------------------------------------------------
+# Credenciais e segredos (nunca versionar)
+# ------------------------------------------------------------------
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+service-account*.json
+*-sa-key*.json
+*credentials*.json
+application_default_credentials.json
+
+# ------------------------------------------------------------------
+# Dados (LGPD: nenhum dado real no repositório)
+# ------------------------------------------------------------------
+.landing_local/
+dados_locais/
+*.csv
+*.parquet
+*.avro
+*.jsonl
+*.xlsx
+*.xls
+
+# ------------------------------------------------------------------
+# Python
+# ------------------------------------------------------------------
 .venv/
 __pycache__/
+*.py[cod]
+*.egg-info/
+/build/
+/dist/
+ingestion/**/build/
+ingestion/**/dist/
 .pytest_cache/
 .ruff_cache/
+.coverage
+htmlcov/
+.ipynb_checkpoints/
+
+# ------------------------------------------------------------------
+# Terraform
+# ------------------------------------------------------------------
 .terraform/
 *.tfstate
 *.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+
+# ------------------------------------------------------------------
+# Editores e sistema operacional
+# ------------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db
+~$*
+
+# Plano salvo do Terraform
 tfplan
-.env
-*.json.key
+plan.txt

@@ -1,0 +1,41 @@
+# Modelo de contrato de dados.
+# Copie para governance/contratos/<marca>/<dominio>/<fonte>/<objeto>.yaml e preencha.
+# Os valores abaixo são ILUSTRATIVOS.
+
+versao: 1
+fonte: swapi
+objeto: pessoas
+dominio: entretenimento
+marca: lab
+
+dono:
+  negocio: A_DEFINIR   # área ou pessoa responsável pelo significado do dado
+  tecnico: A_DEFINIR   # quem mantém o conector
+
+carga:
+  frequencia: diaria            # diaria | horaria | ...
+  sla: "disponível na bronze até 08:00 (UTC-3)"
+  modo: incremental             # incremental | completa
+  chave: [id]                   # campos que identificam um registro de forma única
+  campo_alteracao: edited    # campo da origem com a data de alteração
+
+# Um item por campo devolvido pela origem.
+# classificacao: nenhuma | pessoal | sensivel
+campos:
+  - nome: id
+    tipo: STRING
+    obrigatorio: true
+    descricao: Identificador do registro na origem
+    classificacao: nenhuma
+  - nome: nome
+    tipo: STRING
+    obrigatorio: true
+    descricao: Nome do personagem
+    classificacao: nenhuma
+  - nome: email_contato
+    tipo: STRING
+    obrigatorio: false
+    descricao: E-mail de contato (exemplo de campo pessoal)
+    classificacao: pessoal
+
+consumidores: []   # dashboards, APIs ou tabelas que dependem deste objeto

@@ -1,7 +1,8 @@
-# CI: roda em todo PR e em todo push na main. Não faz deploy.
-#   plataforma  -> ruff, contrato dos manifestos, testes da plataforma, terraform fmt/validate
-#   ingestões   -> SÓ as que mudaram: testes (com as dependências delas) + docker build
-#   plan-hml    -> terraform plan (mostra o que o merge vai criar/alterar)
+# CI: verificações em todo PR e em todo push na main. Não faz deploy.
+#   verificar -> lint, contrato de TODAS as ingestões, testes da plataforma e segredos
+#   ingestao  -> SÓ as ingestões alteradas (<marca>/<fonte>): testes (com as dependências
+#                delas) + docker build
+# O deploy é do cd-ingestao.yml.
 name: CI
 
 on:
@@ -16,11 +17,33 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  TF_VERSION: "1.17.0"
-  TF_DIR: infra/terraform
-
 jobs:
+  verificar:
+    name: Lint, testes e segredos
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Instalar dependências (versões do uv.lock)
+        run: uv sync --all-packages --locked
+
+      - name: ruff (lint)
+        run: uv run --frozen ruff check .
+
+      - name: ruff (formatação)
+        run: uv run --frozen ruff format --check .
+
+      - name: pytest
+        run: uv run --frozen pytest
+
+      - name: pre-commit (gitleaks, arquivos de dados, notebooks)
+        run: uv run --frozen pre-commit run --all-files --show-diff-on-failure
+
   detectar:
     name: Detectar ingestões alteradas
     runs-on: ubuntu-latest
@@ -28,39 +51,15 @@ jobs:
     outputs:
       ingestoes: ${{ steps.detectar.outputs.ingestoes }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
       - id: detectar
-        run: |
-          python infra/scripts/detectar_ingestoes.py --plataforma-dispara-todas \
-            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
-            --head "${{ github.event.pull_request.head.sha || github.sha }}"
-
-  plataforma:
-    name: Plataforma (ruff + contrato + testes)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: requirements-dev.txt
-
-      - run: pip install -r requirements-dev.txt
-
-      - name: ruff (lint)
-        run: ruff check .
-
-      - name: ruff (formatação)
-        run: ruff format --check .
-
-      - name: Contrato das ingestões e testes da plataforma
-        run: pytest -v
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python infra/scripts/detectar_ingestoes.py --plataforma-dispara-todas --base "$BASE" --head "$HEAD"
 
   ingestao:
     name: Ingestão ${{ matrix.ingestao }}
@@ -74,79 +73,22 @@ jobs:
         ingestao: ${{ fromJSON(needs.detectar.outputs.ingestoes) }}
     defaults:
       run:
-        working-directory: ingestoes/${{ matrix.ingestao }}
+        working-directory: ingestion/batch/${{ matrix.ingestao }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
+          python-version: "3.12"
 
       - name: Dependências da ingestão
-        run: pip install -r requirements.txt pytest
+        run: pip install -r requirements.txt pytest==9.2.0
 
       - name: Testes da ingestão
         run: |
           if [ -d tests ]; then python -m pytest -v tests; else echo "sem testes"; fi
 
       - name: docker build (sem push)
-        run: docker build --build-arg VERSAO=${{ github.sha }} -t ${{ matrix.ingestao }}:ci .
-
-  terraform:
-    name: Terraform (fmt + validate)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-
-      - name: terraform fmt
-        run: terraform fmt -recursive -check ${{ env.TF_DIR }}
-
-      - name: terraform validate (sem backend)
-        working-directory: ${{ env.TF_DIR }}
-        run: |
-          terraform init -backend=false
-          terraform validate
-
-  plan-hml:
-    name: Terraform plan (hml)
-    # Só em PR do próprio repo (PR de fork não recebe token OIDC).
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    needs: [terraform, plataforma]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - uses: actions/checkout@v5
-
-      - uses: google-github-actions/auth@v3
-        with:
-          workload_identity_provider: ${{ vars.WIF_PROVIDER }}
-          service_account: ${{ vars.DEPLOY_SA }}
-
-      - uses: hashicorp/setup-terraform@v4
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-
-      - name: terraform plan
-        working-directory: ${{ env.TF_DIR }}
-        run: |
-          terraform init -input=false \
-            -backend-config="bucket=${{ vars.TFSTATE_BUCKET }}" \
-            -backend-config="prefix=hml"
-          terraform plan -input=false -lock=false -no-color \
-            -var-file=envs/hml.tfvars \
-            -var="project_id=${{ vars.GCP_PROJECT_ID }}" | tee plan.txt
-          {
-            echo "### Terraform plan (hml)"
-            echo '```'
-            grep -E '^  # |^(Plan:|No changes)' plan.txt || echo "ver log do job"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          INGESTAO: ${{ matrix.ingestao }}
+        run: docker build --build-arg VERSAO=${{ github.sha }} -t "conector-${INGESTAO//\//-}:ci" .

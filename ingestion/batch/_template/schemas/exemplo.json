@@ -1,0 +1,5 @@
+[
+  {"name": "id", "type": "STRING", "mode": "REQUIRED", "description": "Identificador do registro na fonte"},
+  {"name": "atualizado_em", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "Data de alteração na fonte (UTC)"},
+  {"name": "nome", "type": "STRING", "mode": "NULLABLE", "description": "Exemplo de coluna do dado"}
+]
