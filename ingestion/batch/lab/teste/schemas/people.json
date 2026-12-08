@@ -1,0 +1,18 @@
+[
+  {"name": "name", "type": "STRING", "mode": "REQUIRED", "description": "nome do boneco"},
+  {"name": "height", "type": "STRING", "mode": "NULLABLE", "description": "altura do boneco"},
+  {"name": "mass", "type": "STRING", "mode": "NULLABLE", "description": "massa do boneco"},
+  {"name": "hair_color", "type": "STRING", "mode": "NULLABLE", "description": "cor do cabelo do boneco"},
+  {"name": "skin_color", "type": "STRING", "mode": "NULLABLE", "description": "cor da pele do boneco"},
+  {"name": "eye_color", "type": "STRING", "mode": "NULLABLE", "description": "cor dos olhos do boneco"},
+  {"name": "birth_year", "type": "STRING", "mode": "NULLABLE", "description": "ano de nascimento do boneco"},
+  {"name": "gender", "type": "STRING", "mode": "NULLABLE", "description": "gênero do boneco"},
+  {"name": "homeworld", "type": "STRING", "mode": "NULLABLE", "description": "planeta natal do boneco"},
+  {"name": "films", "type": "STRING", "mode": "REPEATED", "description": "filmes em que o boneco aparece"},
+  {"name": "species", "type": "STRING", "mode": "REPEATED", "description": "espécies do boneco"},
+  {"name": "vehicles", "type": "STRING", "mode": "REPEATED", "description": "veículos do boneco"},
+  {"name": "starships", "type": "STRING", "mode": "REPEATED", "description": "naves do boneco"},
+  {"name": "created", "type": "TIMESTAMP", "mode": "NULLABLE", "description": ""},
+  {"name": "edited", "type": "TIMESTAMP", "mode": "NULLABLE", "description": ""},
+  {"name": "url", "type": "STRING", "mode": "NULLABLE", "description": ""}
+]
